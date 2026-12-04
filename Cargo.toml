@@ -3,7 +3,7 @@ name = "xmip-core-contract-openapi"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-contract-openapi"
+repository = "https://github.com/xmip-io/xmip-core-contract-openapi"
 description = "OpenAPI content contract: a sound description always, 3.x or 2.0 in JSON, every reference landing; defining a bound operation when a Location names one. A xmip-core-contract technology."
 publish.workspace = true
 
