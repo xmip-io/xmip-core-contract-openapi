@@ -1,26 +1,19 @@
 # xmip-core-contract-openapi
 
-OpenAPI content contract: a sound description always, 3.x or 2.0 in JSON, every reference landing; defining a bound operation when a Location names one. A technology of [xmip-core-contract](https://github.com/xmip-io/xmip-core-contract).
+OpenAPI content contract: a sound description always, 3.x or 2.0 in JSON (JavaScript Object Notation), every reference landing; defining a bound operation when a Location names one. A technology of [xmip-core-contract](https://github.com/xmip-io/xmip-core-contract).
 
 Each departure names where it is as a JSON Pointer into the description
 (`/paths/~1orders/post`), and a `$ref` is percent-decoded before it is one,
-both by `xmip-core-contract`.
+both through `xmip-core-contract`. A description in YAML (YAML Ain't Markup
+Language) is not read yet,
+and the schemas inside are the json-schema contract's.
 
 ## The declaration
 
-What a Location naming this contract is configured with is two `const`s in
-its `declaration` module, `src/declaration.rs`, beside the code, which its
-`ContractFactory` reads (ADR-0064, amendment 2026-11-26):
-`declaration::SETTINGS`, `reference`, the operation a description must
-define, and `NAME`, `openapi`, the name a Validate step's `format` names it
-by. Built with its `declaration` feature alone (`--no-default-features
---features declaration`), the crate is those and nothing more: its code and
-every crate the code is built on are behind the default feature. So the
-library the surfaces load can carry it without the code, for the language
-server and the desktop to suggest and check a Location's contract settings
-though no node in their process loaded the technology, once the gathering
-crate of open problem 48 links it. `test/Declaration.Test.ps1` in the estate
-holds that the declaration builds nothing the contract capability does not.
+`src/declaration.rs`: `SETTINGS`, `reference`, the operation a description
+must define, and `NAME`, `openapi`, the word a Validate step's `format`
+names it by ([Adding a
+contract](../doc/adding-a-contract.md#the-declaration)).
 
 ## Verification
 
