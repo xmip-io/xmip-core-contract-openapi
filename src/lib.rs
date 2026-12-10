@@ -1,4 +1,10 @@
 #![forbid(unsafe_code)]
+// A Party's Stream is read here, so no count or index taken from it wraps or
+// panics; the tests' own made-up input is left to them.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! The `OpenAPI` content contract — a technology of `xmip-core-contract`.
 //!
@@ -29,6 +35,9 @@ pub mod declaration;
 pub mod description;
 
 #[cfg(feature = "default")]
+use std::fmt;
+
+#[cfg(feature = "default")]
 use contract::place::Place;
 #[cfg(feature = "default")]
 use contract::reference;
@@ -41,7 +50,7 @@ use contract::{
     ValidationResult,
 };
 #[cfg(feature = "default")]
-use description::{Description, METHODS};
+use description::METHODS;
 #[cfg(feature = "default")]
 use serde_json::Value;
 #[cfg(feature = "default")]
@@ -64,32 +73,35 @@ impl Operation {
     pub fn parse(reference: &str) -> Result<Self, ContractError> {
         let reference = reference.trim();
         if reference.is_empty() {
-            return Err(ContractError {
-                message: "an empty operation reference".to_string(),
-            });
+            return Err(ContractError::new("an empty operation reference"));
         }
         match reference.split_once(' ') {
             Some((method, path)) if path.trim().starts_with('/') => Ok(Self::Route {
                 method: method.to_ascii_lowercase(),
                 path: path.trim().to_string(),
             }),
-            Some(_) => Err(ContractError {
-                message: format!("{reference:?} is not METHOD /path or an operationId"),
-            }),
+            Some(_) => Err(ContractError::new(format!(
+                "{reference:?} is not METHOD /path or an operationId"
+            ))),
             None => Ok(Self::Id(reference.to_string())),
         }
     }
+}
 
-    fn reference(&self) -> String {
+/// The operation as a Location names it: `POST /orders` or `placeOrder`.
+#[cfg(feature = "default")]
+impl fmt::Display for Operation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Route { method, path } => format!("{} {path}", method.to_ascii_uppercase()),
-            Self::Id(id) => id.clone(),
+            Self::Route { method, path } => write!(f, "{} {path}", method.to_ascii_uppercase()),
+            Self::Id(id) => f.write_str(id),
         }
     }
 }
 
 /// The `OpenAPI` contract, bare or bound to an operation.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct OpenApi {
     descriptor: ContractDescriptor,
     operation: Option<Operation>,
@@ -101,7 +113,7 @@ impl OpenApi {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            descriptor: descriptor("openapi"),
+            descriptor: descriptor("openapi".to_string()),
             operation: None,
         }
     }
@@ -110,7 +122,7 @@ impl OpenApi {
     #[must_use]
     pub fn of(operation: Operation) -> Self {
         Self {
-            descriptor: descriptor(&format!("openapi:{}", operation.reference())),
+            descriptor: descriptor(format!("openapi:{operation}")),
             operation: Some(operation),
         }
     }
@@ -130,9 +142,9 @@ impl Default for OpenApi {
 }
 
 #[cfg(feature = "default")]
-fn descriptor(id: &str) -> ContractDescriptor {
+fn descriptor(id: String) -> ContractDescriptor {
     ContractDescriptor {
-        id: ContractId(id.to_string()),
+        id: ContractId(id),
         version: "1".to_string(),
         representation: "application/vnd.oai.openapi+json".to_string(),
     }
@@ -228,19 +240,16 @@ fn soundness(document: &Value) -> Vec<ValidationIssue> {
     issues
 }
 
-/// Whether `document` defines `operation`.
+/// Whether `document` defines `operation`, asked of what it declares without
+/// keeping any of it.
 #[cfg(feature = "default")]
 fn defines(document: &Value, operation: &Operation) -> bool {
-    let declared = Description::of(document);
-    declared
-        .operations()
-        .iter()
-        .any(|candidate| match operation {
-            Operation::Route { method, path } => {
-                &candidate.method == method && &candidate.template == path
-            }
-            Operation::Id(id) => candidate.operation_id.as_deref() == Some(id),
-        })
+    description::declarations(document).any(|(declared_method, template, operation_id)| {
+        match operation {
+            Operation::Route { method, path } => declared_method == method && template == path,
+            Operation::Id(id) => operation_id == Some(id.as_str()),
+        }
+    })
 }
 
 #[cfg(feature = "default")]
@@ -250,11 +259,14 @@ impl Contract for OpenApi {
     }
 
     fn identify(&self, stream: &Stream) -> Result<bool, ContractError> {
-        if stream.media_type().is_some_and(|m| {
-            let base = m.split(';').next().unwrap_or("").trim();
-            base.eq_ignore_ascii_case("application/vnd.oai.openapi+json")
-                || base.eq_ignore_ascii_case("application/vnd.oai.openapi")
-        }) {
+        if stream
+            .media_type()
+            .map(contract::media::essence)
+            .is_some_and(|essence| {
+                essence.eq_ignore_ascii_case("application/vnd.oai.openapi+json")
+                    || essence.eq_ignore_ascii_case("application/vnd.oai.openapi")
+            })
+        {
             return Ok(true);
         }
         let Ok(text) = contract::text(stream)? else {
@@ -278,7 +290,7 @@ impl Contract for OpenApi {
         {
             issues.push(ValidationIssue::new(
                 "operation",
-                format!("does not define {}", operation.reference()),
+                format!("does not define {operation}"),
                 Some("/paths".into()),
             ));
         }
@@ -289,6 +301,7 @@ impl Contract for OpenApi {
 /// Loads the contract a Location names: an empty reference is the bare
 /// contract, anything else an operation, `POST /orders` or `placeOrder`.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct OpenApiFactory;
 
 #[cfg(feature = "default")]
@@ -337,20 +350,31 @@ mod tests {
     #[test]
     fn a_sound_description_holds_bare_and_bound() {
         let bare = OpenApi::new();
-        assert!(bare.identify(&stream(ORDERS, None)).expect("identify"));
+        assert!(
+            bare.identify(&stream(ORDERS, None))
+                .expect("the Stream should be looked at")
+        );
         assert!(
             bare.identify(&stream("{}", Some("application/vnd.oai.openapi+json")))
-                .expect("identify")
+                .expect("the Stream should be looked at")
         );
-        assert!(!bare.identify(&stream("{\"a\":1}", None)).expect("identify"));
-        let result = bare.validate(&stream(ORDERS, None)).expect("validate");
+        assert!(
+            !bare
+                .identify(&stream("{\"a\":1}", None))
+                .expect("the Stream should be looked at")
+        );
+        let result = bare
+            .validate(&stream(ORDERS, None))
+            .expect("the Stream should be judged");
         assert!(result.valid, "{:?}", result.issues);
         for reference in ["POST /orders", "get /orders", "placeOrder"] {
-            let bound = OpenApiFactory.load(reference).expect("load");
+            let bound = OpenApiFactory
+                .load(reference)
+                .expect("the reference should load");
             assert!(
                 bound
                     .validate(&stream(ORDERS, None))
-                    .expect("validate")
+                    .expect("the Stream should be judged")
                     .valid,
                 "{reference}"
             );
@@ -358,23 +382,26 @@ mod tests {
         assert_eq!(
             OpenApiFactory
                 .load("post /orders")
-                .expect("load")
+                .expect("the reference should load")
                 .descriptor()
                 .id
                 .0,
             "openapi:POST /orders"
         );
-        assert!(OpenApi::of(Operation::parse("x").expect("parse")).is_bound());
+        assert!(
+            OpenApi::of(Operation::parse("x").expect("an operation reference should parse"))
+                .is_bound()
+        );
         let swagger = r#"{"swagger":"2.0","info":{"title":"t","version":"1"},"paths":{}}"#;
         assert!(
             bare.validate(&stream(swagger, None))
-                .expect("validate")
+                .expect("the Stream should be judged")
                 .valid
         );
         let webhooks = r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"webhooks":{}}"#;
         assert!(
             bare.validate(&stream(webhooks, None))
-                .expect("validate")
+                .expect("the Stream should be judged")
                 .valid
         );
     }
@@ -387,7 +414,7 @@ mod tests {
             .replace("\"version\": \"1\"", "\"v\": \"1\"");
         let result = OpenApi::new()
             .validate(&stream(&broken, None))
-            .expect("validate");
+            .expect("the Stream should be judged");
         let messages: Vec<&str> = result.issues.iter().map(|i| i.message.as_str()).collect();
         assert_eq!(result.issues.len(), 3, "{messages:?}");
         assert_eq!(messages[0], "info.version is missing");
@@ -403,17 +430,23 @@ mod tests {
         );
         let result = OpenApi::new()
             .validate(&stream(&no_responses, None))
-            .expect("validate");
+            .expect("the Stream should be judged");
         assert_eq!(result.issues[0].message, "an operation without responses");
-        let bound = OpenApi::of(Operation::parse("DELETE /orders").expect("parse"));
-        let result = bound.validate(&stream(ORDERS, None)).expect("validate");
+        let bound = OpenApi::of(
+            Operation::parse("DELETE /orders").expect("an operation reference should parse"),
+        );
+        let result = bound
+            .validate(&stream(ORDERS, None))
+            .expect("the Stream should be judged");
         assert_eq!(result.issues[0].code, "operation");
         assert_eq!(result.issues[0].message, "does not define DELETE /orders");
-        let bound = OpenApi::of(Operation::parse("cancelOrder").expect("parse"));
+        let bound = OpenApi::of(
+            Operation::parse("cancelOrder").expect("an operation reference should parse"),
+        );
         assert!(
             !bound
                 .validate(&stream(ORDERS, None))
-                .expect("validate")
+                .expect("the Stream should be judged")
                 .valid
         );
     }
@@ -422,18 +455,18 @@ mod tests {
     fn what_is_not_a_description_does_not_hold() {
         let result = OpenApi::new()
             .validate(&stream("[1]", None))
-            .expect("validate");
+            .expect("the Stream should be judged");
         assert_eq!(result.issues[0].code, "malformed");
         let result = OpenApi::new()
             .validate(&stream("{nope", None))
-            .expect("validate");
+            .expect("the Stream should be judged");
         assert_eq!(result.issues[0].code, "malformed");
         let result = OpenApi::new()
             .validate(&stream(
                 r#"{"info":{"title":"t","version":"1"},"paths":[]}"#,
                 None,
             ))
-            .expect("validate");
+            .expect("the Stream should be judged");
         assert_eq!(result.issues.len(), 2);
         assert!(Operation::parse("").is_err());
         assert!(Operation::parse("POST orders").is_err());
@@ -447,12 +480,12 @@ mod tests {
         assert!(OpenApiFactory.open(Applies::Both, &[]).is_ok(), "bare");
         let bound = OpenApiFactory
             .open(Applies::Receive, &[given("reference", "POST /orders")])
-            .expect("bound");
+            .expect("the reference should open the bound contract");
         assert!(bound.descriptor().id.0.contains("/orders"));
         let refused = OpenApiFactory
             .open(Applies::Send, &[given("unheard_of", "x")])
             .err()
-            .expect("an unknown setting is refused");
+            .expect("an unknown setting should be refused");
         assert!(
             refused.message.contains("unheard_of"),
             "{}",

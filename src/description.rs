@@ -47,28 +47,15 @@ impl Description {
         let title = document
             .pointer("/info/title")
             .and_then(Value::as_str)
-            .unwrap_or("")
+            .unwrap_or_default()
             .to_string();
-        let mut operations = Vec::new();
-        if let Some(paths) = document.get("paths").and_then(Value::as_object) {
-            for (template, item) in paths {
-                let Some(item) = item.as_object() else {
-                    continue;
-                };
-                for method in METHODS {
-                    if let Some(operation) = item.get(method) {
-                        operations.push(Declared {
-                            method: method.to_string(),
-                            template: template.clone(),
-                            operation_id: operation
-                                .get("operationId")
-                                .and_then(Value::as_str)
-                                .map(str::to_string),
-                        });
-                    }
-                }
-            }
-        }
+        let operations = declarations(document)
+            .map(|(method, template, operation_id)| Declared {
+                method: method.to_string(),
+                template: template.to_string(),
+                operation_id: operation_id.map(str::to_string),
+            })
+            .collect();
         Self { title, operations }
     }
 
@@ -85,6 +72,26 @@ impl Description {
     }
 }
 
+/// Every operation `document` declares, as views of it: its method, its path
+/// template and its `operationId` when it has one, in the order of the paths
+/// and then of [`METHODS`]. What [`Description::of`] keeps, and what the
+/// contract asks without keeping anything.
+pub fn declarations(document: &Value) -> impl Iterator<Item = (&'static str, &str, Option<&str>)> {
+    document
+        .get("paths")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(template, item)| Some((template.as_str(), item.as_object()?)))
+        .flat_map(|(template, item)| {
+            METHODS.into_iter().filter_map(move |method| {
+                let operation = item.get(method)?;
+                let operation_id = operation.get("operationId").and_then(Value::as_str);
+                Some((method, template, operation_id))
+            })
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,7 +102,7 @@ mod tests {
 
     #[test]
     fn a_description_lists_its_title_and_every_operation_by_method_and_path() {
-        let description = Description::parse(ORDERS).expect("json");
+        let description = Description::parse(ORDERS).expect("the description should be JSON");
         assert_eq!(description.title(), "Orders");
         let ids: Vec<(&str, &str, Option<&str>)> = description
             .operations()
@@ -120,7 +127,8 @@ mod tests {
 
     #[test]
     fn a_description_without_paths_or_title_declares_nothing() {
-        let webhooks = Description::parse(r#"{"openapi":"3.1.0","webhooks":{}}"#).expect("json");
+        let webhooks = Description::parse(r#"{"openapi":"3.1.0","webhooks":{}}"#)
+            .expect("the description should be JSON");
         assert_eq!(webhooks.title(), "");
         assert_eq!(webhooks.operations(), []);
         assert!(Description::parse("{nope").is_err());
